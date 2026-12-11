@@ -1,0 +1,276 @@
+openapi: 3.1.0
+info:
+  # Do not change the title, if the title changes, the import paths will be broken
+  title: Api
+  version: 0.1.0
+  description: API specification
+servers:
+  - url: /api
+    description: Base API path
+tags:
+  - name: health
+    description: Health operations
+  - name: downloads
+    description: Chapter image download jobs
+paths:
+  /healthz:
+    get:
+      operationId: healthCheck
+      tags: [health]
+      summary: Health check
+      description: Returns server health status
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+  /chapters/resolve:
+    post:
+      operationId: resolveChapterLink
+      tags: [downloads]
+      summary: Infer story and chapter names from a chapter link
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResolveChapterLinkInput"
+      responses:
+        "200":
+          description: Inferred story and chapter names
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResolveChapterLinkResult"
+        "400":
+          description: Invalid or unsafe link
+  /downloads:
+    post:
+      operationId: startDownload
+      tags: [downloads]
+      summary: Start a chapter download
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartDownloadInput"
+      responses:
+        "202":
+          description: Download job accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StartDownloadResult"
+        "400":
+          description: Invalid request
+        "429":
+          description: Another download is already running
+  /downloads/{jobId}:
+    get:
+      operationId: getDownloadJob
+      tags: [downloads]
+      summary: Get download progress
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Download job status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DownloadJob"
+        "404":
+          description: Job not found
+    delete:
+      operationId: cancelDownload
+      tags: [downloads]
+      summary: Cancel a download job
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Download cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CancelDownloadResult"
+        "404":
+          description: Job not found
+  /downloads/{jobId}/archive:
+    get:
+      operationId: downloadArchive
+      tags: [downloads]
+      summary: Download all chapters as one ZIP
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ZIP archive
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: Job or chapter not found
+        "409":
+          description: Archive is not ready yet
+  /downloads/{jobId}/chapters/{chapterIndex}/archive:
+    get:
+      operationId: downloadChapterArchive
+      tags: [downloads]
+      summary: Download one chapter as a ZIP
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: chapterIndex
+          in: path
+          required: true
+          description: Zero-based chapter index
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: Chapter ZIP archive
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: Job or chapter not found
+        "409":
+          description: Archive is not ready yet
+components:
+  schemas:
+    HealthStatus:
+      type: object
+      properties:
+        status:
+          type: string
+      required:
+        - status
+    ResolveChapterLinkInput:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+          maxLength: 2048
+    ResolveChapterLinkResult:
+      type: object
+      required: [seriesTitle, chapterTitle, seriesTitleSource]
+      properties:
+        seriesTitle:
+          type: string
+          minLength: 1
+          maxLength: 80
+        chapterTitle:
+          type: string
+          minLength: 1
+          maxLength: 120
+        seriesTitleSource:
+          type: string
+          enum: [page, url]
+    StartDownloadInput:
+      type: object
+      required: [title, chapters]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 80
+        chapters:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/ChapterInput"
+    ChapterInput:
+      type: object
+      required: [url]
+      properties:
+        title:
+          type: string
+          maxLength: 120
+        url:
+          type: string
+          format: uri
+    StartDownloadResult:
+      type: object
+      required: [jobId]
+      properties:
+        jobId:
+          type: string
+    DownloadJob:
+      type: object
+      required:
+        [id, title, status, progress, currentChapterIndex, totalChapters, totalImages, chapters, error]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        status:
+          type: string
+          enum: [queued, running, completed, failed, cancelled]
+        progress:
+          type: integer
+          minimum: 0
+          maximum: 100
+        currentChapterIndex:
+          type: [integer, "null"]
+        totalChapters:
+          type: integer
+        totalImages:
+          type: integer
+        error:
+          type: [string, "null"]
+        chapters:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChapterResult"
+    ChapterResult:
+      type: object
+      required: [index, title, url, status, imageCount, error]
+      properties:
+        index:
+          type: integer
+        title:
+          type: string
+        url:
+          type: string
+        status:
+          type: string
+          enum: [queued, running, completed, failed]
+        imageCount:
+          type: integer
+        error:
+          type: [string, "null"]
+    CancelDownloadResult:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+

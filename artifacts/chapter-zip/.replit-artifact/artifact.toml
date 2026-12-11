@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "Chapter Zip"
+description = "A fast web app for downloading images from public comic or story chapter links rendered with Playwright Chromium, then exporting each chapter or a combined ZIP archive."
+version = "1.0.0"
+id = "artifacts/chapter-zip"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 23497
+
+[services.development]
+run = "pnpm --filter @workspace/chapter-zip run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/chapter-zip", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/chapter-zip/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "23497"
+BASE_PATH = "/"
