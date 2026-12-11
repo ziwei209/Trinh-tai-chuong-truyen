@@ -1,0 +1,153 @@
+name: Tải truyện
+
+on:
+  workflow_dispatch:
+    inputs:
+      chapter_urls:
+        description: "Link chương (1–20 URL, phân cách bằng dấu phẩy hoặc xuống dòng)"
+        required: true
+        type: string
+      story_title:
+        description: "Tên truyện (tùy chọn)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    name: Tải chương và tạo ZIP
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Lấy mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Cài Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Cài pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Cài thư viện
+        run: pnpm install --frozen-lockfile
+
+      - name: Cài Playwright Chromium và thư viện hệ thống
+        run: pnpm --filter @workspace/api-server exec playwright install --with-deps chromium
+
+      - name: Build API
+        run: pnpm --filter @workspace/api-server run build
+
+      - name: Tải chương
+        env:
+          CHAPTER_URLS: ${{ inputs.chapter_urls }}
+          STORY_TITLE: ${{ inputs.story_title }}
+        run: |
+          set -euo pipefail
+
+          PORT=3000 node artifacts/api-server/dist/index.mjs > /tmp/chapter-zip-api.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+
+          node --input-type=module <<'NODE'
+          import { mkdir, readFile, writeFile } from "node:fs/promises";
+
+          const baseUrl = "http://127.0.0.1:3000/api";
+          const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+          let ready = false;
+          for (let attempt = 0; attempt < 60; attempt += 1) {
+            try {
+              const response = await fetch(`${baseUrl}/healthz`);
+              if (response.ok) {
+                ready = true;
+                break;
+              }
+            } catch {}
+            await sleep(1000);
+          }
+          if (!ready) {
+            const log = await readFile("/tmp/chapter-zip-api.log", "utf8");
+            throw new Error(`API không khởi động được. Nhật ký máy chủ:\n${log}`);
+          }
+
+          const urls = (process.env.CHAPTER_URLS ?? "")
+            .split(/[,\r\n]+/)
+            .map((url) => url.trim())
+            .filter(Boolean);
+          if (urls.length < 1 || urls.length > 20) {
+            throw new Error("Cần nhập từ 1 đến 20 link chương, phân cách bằng dấu phẩy hoặc xuống dòng.");
+          }
+          for (const value of urls) {
+            const url = new URL(value);
+            if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+              throw new Error(`Link không hợp lệ: ${value}`);
+            }
+          }
+
+          const title = (process.env.STORY_TITLE ?? "").trim() || "truyen";
+          if (title.length > 80) {
+            throw new Error("Tên truyện không được dài quá 80 ký tự.");
+          }
+          const startResponse = await fetch(`${baseUrl}/downloads`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              title,
+              chapters: urls.map((url) => ({ url })),
+            }),
+          });
+          if (!startResponse.ok) {
+            throw new Error(`Không thể bắt đầu tải (HTTP ${startResponse.status}): ${await startResponse.text()}`);
+          }
+          const { jobId } = await startResponse.json();
+          console.log(`Đã tạo tác vụ ${jobId} cho ${urls.length} chương.`);
+
+          const deadline = Date.now() + 5.5 * 60 * 60 * 1000;
+          let job;
+          while (Date.now() < deadline) {
+            const response = await fetch(`${baseUrl}/downloads/${jobId}`);
+            if (!response.ok) {
+              throw new Error(`Không đọc được tiến độ tải (HTTP ${response.status}): ${await response.text()}`);
+            }
+            job = await response.json();
+            console.log(`Tiến độ ${job.progress}% — ${job.status}; ${job.totalImages} ảnh.`);
+            if (["completed", "failed", "cancelled"].includes(job.status)) break;
+            await sleep(5000);
+          }
+
+          if (!job || job.status !== "completed") {
+            throw new Error(job?.error || "Tác vụ tải không hoàn tất trong thời gian cho phép.");
+          }
+          for (const chapter of job.chapters) {
+            console.log(`${chapter.status}: ${chapter.title}${chapter.error ? ` — ${chapter.error}` : ""}`);
+          }
+
+          const archiveResponse = await fetch(`${baseUrl}/downloads/${jobId}/archive`);
+          if (!archiveResponse.ok) {
+            throw new Error(`Không tải được ZIP (HTTP ${archiveResponse.status}): ${await archiveResponse.text()}`);
+          }
+          const normalizedTitle = title
+            .normalize("NFKD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .replace(/[^a-zA-Z0-9._-]+/g, "_")
+            .replace(/^[_-]+|[_-]+$/g, "")
+            .slice(0, 72) || "truyen";
+          await mkdir("results", { recursive: true });
+          await writeFile(`results/${normalizedTitle}.zip`, Buffer.from(await archiveResponse.arrayBuffer()));
+          console.log(`Đã lưu ZIP cho ${job.totalImages} ảnh vào results/${normalizedTitle}.zip.`);
+          NODE
+
+      - name: Tải ZIP về máy
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tai-truyen-${{ github.run_id }}
+          path: results/*.zip
+          if-no-files-found: warn
+          retention-days: 7
